@@ -50,12 +50,12 @@ Pagination is an API capability in this increment. Existing pages still display 
 
 ## Production gaps observed during this review
 
-- STAFF_EMAILS currently grants a role at registration without email verification. Do not treat this as verified staff identity.
-- PostgreSQL converts BEGIN IMMEDIATE to BEGIN. That does not provide SQLite's write serialization; status transitions need explicit concurrency control.
+- Staff signup is now closed to privilege assignment. The operator runbook requires out-of-band verification, a password reset, explicit authorization and session revocation. Automatic email verification and MFA remain absent.
+- Status transitions now use conditional updates and return 409 on a competing write; login and staff provisioning use account-row locks on PostgreSQL. Full client-side versioning and broader concurrency review remain.
 - Startup creates tables directly; PostgreSQL schema upgrades are not managed by versioned migrations.
 - The authentication limiter is process-local and does not coordinate across replicas.
 - Citizen case lists and existing service-request pages remain bounded; UI pagination is incomplete.
-- Current automated workflow tests use SQLite. A passing run is not proof of PostgreSQL behavior, browser behavior or model accuracy.
+- The baseline workflow suite uses SQLite. Additional staff-security and concurrent-update tests run on disposable PostgreSQL schemas in CI. Browser behavior and model accuracy still require separate evaluation.
 
 These are source-review findings, not a completed penetration test or production certification.
 
@@ -79,3 +79,7 @@ node --check web/app.js
 ~~~
 
 The CI workflow runs these checks on pull requests and pushes to main or codex/** branches. Do not supply production secrets or production database credentials to tests. Hosted database and browser integration coverage must be added before claiming release readiness.
+
+## Second improvement: staff access and concurrent writes
+
+See [staff access](staff-access.md) for required upgrade steps. Public signup creates citizens only; explicit operator approval resets credentials, revokes sessions and records durable authorization events. Old role flags fail closed. Malformed session cookies are treated as anonymous. Transactional login prevents a pre-approval password check from producing a surviving staff session. Conditional status updates reject competing writes without appending conflicting history. CI adds PostgreSQL 17 coverage using isolated schemas. General schema versioning, UI pagination, recovery and MFA remain outstanding.

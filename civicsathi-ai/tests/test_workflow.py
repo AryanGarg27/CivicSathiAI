@@ -8,6 +8,7 @@ from PIL import Image
 from fastapi.testclient import TestClient
 from app import database, google_client
 from app.main import app
+from app.staff import change_staff_access
 from app.agent_harness import CivicHarness
 from app.gemmavision_adapter import analyze_gemma_photo
 
@@ -31,6 +32,13 @@ def login_staff(client):
     client.post('/api/auth/logout')
     response = client.post('/api/auth/register', json={'email':'staff@example.test','full_name':'Demo Staff','password':'staff-demo-password-82'})
     assert response.status_code == 201
+    change_staff_access(response.json()['user']['id'], 'grant', actor='test-operator',
+                        reason='Verified synthetic staff account', expected_email='staff@example.test',
+                        new_password='approved-staff-password-93', identity_verified=True)
+    login = client.post('/api/auth/login', json={
+        'email': 'staff@example.test', 'password': 'approved-staff-password-93',
+    })
+    assert login.status_code == 200 and login.json()['user']['role'] == 'staff'
 
 
 def test_social_welfare_request_can_be_saved_and_tracked(client):

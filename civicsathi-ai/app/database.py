@@ -81,6 +81,7 @@ def initialize():
             c.execute('CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)')
             c.execute('CREATE INDEX IF NOT EXISTS service_requests_user_created ON service_requests(user_id,created_at)')
             c.execute('CREATE INDEX IF NOT EXISTS service_request_history_request ON service_request_history(request_id)')
+        initialize_staff_authorization()
         cleanup_photos()
         return
     with connect() as c:
@@ -121,7 +122,20 @@ def initialize():
         c.execute('CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)')
         c.execute('CREATE INDEX IF NOT EXISTS service_requests_user_created ON service_requests(user_id,created_at)')
         c.execute('CREATE INDEX IF NOT EXISTS service_request_history_request ON service_request_history(request_id)')
+    initialize_staff_authorization()
     cleanup_photos()
+
+
+def initialize_staff_authorization():
+    """Add explicit authorization records without trusting legacy staff flags."""
+    with connect() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS staff_authorizations (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            granted_by TEXT NOT NULL, granted_at TEXT NOT NULL, reason TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS staff_role_events (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+            action TEXT NOT NULL CHECK (action IN ('grant', 'revoke')),
+            actor TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
 
 def cleanup_photos():

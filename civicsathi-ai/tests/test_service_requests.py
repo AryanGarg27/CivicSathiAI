@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app import database
 from app.main import app
+from app.staff import change_staff_access
 
 
 @pytest.fixture
@@ -48,8 +49,7 @@ def test_old_request_remains_trackable_and_updatable(account):
     assert record['details'] == {'beneficiary_name': 'Test Owner'}
 
     # Staff provisioning is explicit in this test, not based on a claimed email.
-    with database.connect() as connection:
-        connection.execute("UPDATE users SET role='staff' WHERE id=?", (user_id,))
+    approve_staff(client, user_id)
     updated = client.patch('/api/admin/service-requests/SRV-OLDEST',
                            json={'status': 'under_review', 'note': 'Review started.'})
     assert updated.status_code == 200, updated.text
@@ -88,8 +88,7 @@ def test_queue_pages_have_stable_order_and_preserve_response_shapes(account):
     assert client.get('/api/my/service-requests?offset=5').json() == []
     assert first.json()[0]['details']['beneficiary_name'] == 'Test Owner'
     assert len(first.json()[0]['history']) == 1
-    with database.connect() as connection:
-        connection.execute("UPDATE users SET role='staff' WHERE id=?", (user_id,))
+    approve_staff(client, user_id)
     staff = client.get('/api/admin/service-requests?limit=2&offset=2')
     assert staff.status_code == 200
     assert set(staff.json()) == {'requests', 'labels', 'transitions'}
@@ -100,6 +99,15 @@ def test_queue_pages_have_stable_order_and_preserve_response_shapes(account):
 @pytest.mark.parametrize('path', ['/api/my/service-requests', '/api/admin/service-requests'])
 def test_queue_pagination_rejects_invalid_bounds(account, path, query):
     client, user_id = account
-    with database.connect() as connection:
-        connection.execute("UPDATE users SET role='staff' WHERE id=?", (user_id,))
+    approve_staff(client, user_id)
     assert client.get(f'{path}?{query}').status_code == 422
+
+
+def approve_staff(client, user_id):
+    change_staff_access(user_id, 'grant', actor='test-operator',
+                        reason='Verified synthetic account', expected_email='owner@example.test',
+                        new_password='approved-staff-password-93', identity_verified=True)
+    response = client.post('/api/auth/login', json={
+        'email': 'owner@example.test', 'password': 'approved-staff-password-93',
+    })
+    assert response.status_code == 200 and response.json()['user']['role'] == 'staff'
