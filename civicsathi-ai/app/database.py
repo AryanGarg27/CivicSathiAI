@@ -81,6 +81,7 @@ def initialize():
             c.execute('CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)')
             c.execute('CREATE INDEX IF NOT EXISTS service_requests_user_created ON service_requests(user_id,created_at)')
             c.execute('CREATE INDEX IF NOT EXISTS service_request_history_request ON service_request_history(request_id)')
+        initialize_staff_authorization()
         cleanup_photos()
         return
     with connect() as c:
@@ -121,7 +122,20 @@ def initialize():
         c.execute('CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)')
         c.execute('CREATE INDEX IF NOT EXISTS service_requests_user_created ON service_requests(user_id,created_at)')
         c.execute('CREATE INDEX IF NOT EXISTS service_request_history_request ON service_request_history(request_id)')
+    initialize_staff_authorization()
     cleanup_photos()
+
+
+def initialize_staff_authorization():
+    """Add explicit authorization records without trusting legacy staff flags."""
+    with connect() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS staff_authorizations (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            granted_by TEXT NOT NULL, granted_at TEXT NOT NULL, reason TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS staff_role_events (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+            action TEXT NOT NULL CHECK (action IN ('grant', 'revoke')),
+            actor TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
 
 def cleanup_photos():
@@ -169,21 +183,39 @@ def get_photo(photo_id, user_id=None):
         return obj
 
 
-def service_requests(user_id=None, limit=100):
+def _service_request_with_history(connection, row):
+    item = dict(row)
+    item['details'] = json.loads(item['details'])
+    item['history'] = [
+        dict(event) for event in connection.execute(
+            'SELECT status,created_at,note FROM service_request_history WHERE request_id=? ORDER BY id',
+            (item['id'],),
+        )
+    ]
+    return item
+
+
+def service_requests(user_id=None, limit=100, offset=0):
     with connect() as c:
         if user_id is None:
-            rows = c.execute('SELECT * FROM service_requests ORDER BY created_at DESC LIMIT ?', (limit,)).fetchall()
+            rows = c.execute(
+                'SELECT * FROM service_requests ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
+                (limit, offset),
+            ).fetchall()
         else:
-            rows = c.execute('SELECT * FROM service_requests WHERE user_id=? ORDER BY created_at DESC LIMIT ?', (user_id, limit)).fetchall()
-        result = []
-        for row in rows:
-            item = dict(row)
-            item['details'] = json.loads(item['details'])
-            item['history'] = [dict(h) for h in c.execute('SELECT status,created_at,note FROM service_request_history WHERE request_id=? ORDER BY id', (item['id'],))]
-            result.append(item)
-        return result
+            rows = c.execute(
+                'SELECT * FROM service_requests WHERE user_id=? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
+                (user_id, limit, offset),
+            ).fetchall()
+        return [_service_request_with_history(c, row) for row in rows]
 
 
 def get_service_request(request_id):
-    items = service_requests(limit=1000)
-    return next((item for item in items if item['id'] == request_id), None)
+    """Look up the exact record, independent of queue size or pagination."""
+    with connect() as c:
+        row = c.execute(
+            'SELECT * FROM service_requests WHERE id=?', (request_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return _service_request_with_history(c, row)

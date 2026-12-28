@@ -21,7 +21,7 @@ from app.audit_log import append
 from app.service_retrieval import all_services, lookup
 from app.gemmavision_adapter import analyze_gemma_photo, GemmaVisionUnavailable
 from app.images import normalize_image
-from app.auth import password_hash, verify_password, create_session, current_user, revoke_session, assigned_role, SESSION_DAYS
+from app.auth import password_hash, verify_password, create_session, current_user, revoke_session, authenticate, SESSION_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
 TRANSITIONS = {
@@ -181,31 +181,30 @@ def auth_register(body: RegisterRequest, request: Request, response: FastRespons
     try:
         with connect() as c:
             c.execute('INSERT INTO users(id,email,full_name,password_hash,role,created_at) VALUES (?,?,?,?,?,?)',
-                      (user_id, email, body.full_name.strip(), password_hash(body.password), assigned_role(email), datetime.now(timezone.utc).isoformat()))
+                      (user_id, email, body.full_name.strip(), password_hash(body.password), 'citizen', datetime.now(timezone.utc).isoformat()))
+            token, expires = create_session(user_id, connection=c)
     except Exception as exc:
         if 'unique' in str(exc).casefold():
             raise HTTPException(409, 'An account with this email already exists.') from exc
         raise
-    token, expires = create_session(user_id)
     response.set_cookie('civic_session', token, httponly=True, secure=cookie_is_secure(request),
                         samesite='lax', path='/', max_age=SESSION_DAYS * 86400)
-    append('user_registered', {'user_id': user_id, 'role': assigned_role(email)})
-    return {'authenticated': True, 'user': {'id': user_id, 'email': email, 'full_name': body.full_name.strip(), 'role': assigned_role(email)}}
+    append('user_registered', {'user_id': user_id, 'role': 'citizen'})
+    return {'authenticated': True, 'user': {'id': user_id, 'email': email, 'full_name': body.full_name.strip(), 'role': 'citizen'}}
 
 
 @app.post('/api/auth/login')
 def auth_login(body: LoginRequest, request: Request, response: FastResponse):
     limit_auth(request, 15)
     email = body.email.strip().casefold()
-    with connect() as c:
-        row = c.execute('SELECT id,email,full_name,password_hash,role FROM users WHERE email=?', (email,)).fetchone()
-    if not row or not verify_password(body.password, row['password_hash']):
+    result = authenticate(email, body.password)
+    if result is None:
         raise HTTPException(401, 'Email or password is incorrect.')
-    token, _ = create_session(row['id'])
+    token, user = result
     response.set_cookie('civic_session', token, httponly=True, secure=cookie_is_secure(request),
                         samesite='lax', path='/', max_age=SESSION_DAYS * 86400)
-    append('user_login', {'user_id': row['id']})
-    return {'authenticated': True, 'user': {'id': row['id'], 'email': row['email'], 'full_name': row['full_name'], 'role': row['role']}}
+    append('user_login', {'user_id': user['id']})
+    return {'authenticated': True, 'user': user}
 
 
 @app.post('/api/auth/logout')
@@ -344,7 +343,10 @@ def update(case_id: str, body: UpdateRequest, request: Request):
             raise HTTPException(409, 'Status changed or transition is invalid. Refresh the staff list.')
         if body.status in {'resolved', 'rejected'} and not body.note:
             raise HTTPException(400, 'A resolution or rejection note is required.')
-        c.execute('UPDATE cases SET status=? WHERE id=?', (body.status, case_id))
+        changed = c.execute('UPDATE cases SET status=? WHERE id=? AND status=?',
+                            (body.status, case_id, item['status']))
+        if changed.rowcount != 1:
+            raise HTTPException(409, 'Status changed. Refresh the staff list and try again.')
         c.execute('INSERT INTO history(case_id,status,created_at,note) VALUES (?,?,?,?)', (case_id, body.status, now, body.note))
     append('case_updated', {'id': case_id, 'status': body.status})
     return get_case(case_id)
@@ -392,9 +394,9 @@ def create_service_request(body: ServiceRequest, request: Request):
 
 
 @app.get('/api/my/service-requests')
-def my_service_requests(request: Request):
+def my_service_requests(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
     user = user_from_request(request)
-    return service_requests(user_id=user['id'])
+    return service_requests(user_id=user['id'], limit=limit, offset=offset)
 
 
 @app.get('/api/my/requests/{request_id}')
@@ -415,11 +417,11 @@ def my_request_status(request_id: str, request: Request):
 
 
 @app.get('/api/admin/service-requests')
-def admin_service_requests(request: Request):
+def admin_service_requests(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
     user = user_from_request(request)
     if user['role'] != 'staff':
         raise HTTPException(403, 'Staff account required.')
-    return {'requests': service_requests(), 'labels': SERVICE_LABELS, 'transitions': TRANSITIONS}
+    return {'requests': service_requests(limit=limit, offset=offset), 'labels': SERVICE_LABELS, 'transitions': TRANSITIONS}
 
 
 @app.patch('/api/admin/service-requests/{request_id}')
@@ -437,7 +439,10 @@ def update_service_request(request_id: str, body: UpdateRequest, request: Reques
             raise HTTPException(409, 'Status transition is invalid. Refresh the staff list.')
         if body.status in {'resolved', 'rejected'} and not body.note:
             raise HTTPException(400, 'A resolution or rejection note is required.')
-        c.execute('UPDATE service_requests SET status=? WHERE id=?', (body.status, request_id))
+        changed = c.execute('UPDATE service_requests SET status=? WHERE id=? AND status=?',
+                            (body.status, request_id, item['status']))
+        if changed.rowcount != 1:
+            raise HTTPException(409, 'Status changed. Refresh the staff list and try again.')
         c.execute('INSERT INTO service_request_history(request_id,status,created_at,note) VALUES (?,?,?,?)', (request_id, body.status, now, body.note))
     append('service_request_updated', {'id': request_id, 'status': body.status})
     return get_service_request(request_id)

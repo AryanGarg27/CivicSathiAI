@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - 'codex/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+    defaults:
+      run:
+        working-directory: civicsathi-ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: civicsathi-ai/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run isolated tests
+        run: python -m pytest -q -p no:cacheprovider
+      - name: Check frontend JavaScript syntax
+        run: node --check web/app.js
+
+  postgres:
+    name: PostgreSQL security and concurrency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: civicsathi_test
+          POSTGRES_PASSWORD: ephemeral_ci_password
+          POSTGRES_DB: civicsathi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U civicsathi_test -d civicsathi_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CIVICSATHI_TEST_POSTGRES_URL: postgresql://civicsathi_test:ephemeral_ci_password@localhost:5432/civicsathi_test
+    defaults:
+      run:
+        working-directory: civicsathi-ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: civicsathi-ai/requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Test isolated PostgreSQL schemas and authorization
+        run: python -m pytest -q -p no:cacheprovider

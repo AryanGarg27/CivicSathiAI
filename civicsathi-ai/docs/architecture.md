@@ -6,7 +6,7 @@ FastAPI serves separate home, services, open-ended AI intake, senior-friendly ne
 
 Registration enforces a unique case-insensitive email and a scrypt password hash. Login creates a random opaque 14-day session cookie marked HTTP-only and SameSite=Lax; the cookie becomes Secure on HTTPS. SQLite stores only the SHA-256 digest of the session token. Logout revokes the record. A small per-process per-IP limiter slows sign-up and password guessing.
 
-Staff roles are assigned only when an account registers with an email in `STAFF_EMAILS`. Set the allowlist before the staff account is created. Citizen request creation, AI intake and status lookup require a session. Cases, service requests and photo reads check owner IDs; staff can review and update both request queues. One status endpoint serves complaint/AI-intake IDs and service-request IDs, returning a limited status history. Existing pre-account cases remain unassigned and visible only to staff.
+Public registration always assigns citizen. Effective staff access requires both a staff role and an explicit staff_authorizations record. An operator provisions or revokes access with python -m app.staff after verifying the person and exact account out of band. Grants reset the password, invalidate all existing sessions, and persist an audit event in the same transaction. Legacy role flags are treated as citizen until reviewed and provisioned. STAFF_EMAILS is ignored. See [staff access](staff-access.md). Citizen request creation, AI intake and status lookup require a session. Cases, service requests and photo reads check owner IDs; staff can review and update both request queues. One status endpoint serves complaint/AI-intake IDs and service-request IDs, returning a limited status history. Existing pre-account cases remain unassigned and visible only to staff.
 
 ## AI intake
 
@@ -19,3 +19,9 @@ SQLite stores users, sessions, complaint cases, service requests, both request h
 ## Safety and privacy
 
 Same-origin writes are enforced. Case data and images require user ownership or staff role. Audit entries omit complaint text, photos, password hashes, session tokens and API keys. Upstream error details are sanitized. Google receives consented image/text inputs for inference. No municipal system is contacted.
+
+## Transaction safety
+
+Login locks the account while verifying its password and inserting the session, so concurrent approval or revocation cannot leave a pre-approval login with staff access. Registration inserts its initial session in the account-creation transaction. Staff changes lock the account on PostgreSQL and revoke existing sessions atomically with the authorization and durable audit event.
+
+Case and service status updates condition their UPDATE on the status that was read. A competing change returns HTTP 409 and writes no history. This prevents concurrent writes based on the same observed status; it is not client-side versioning and does not detect a stale browser view that submits a still-valid transition. PostgreSQL concurrency tests use isolated temporary schemas.
