@@ -56,6 +56,9 @@ def test_legacy_staff_flag_and_existing_session_fail_closed(account):
     client, user_id = account
     with database.connect() as connection:
         connection.execute("UPDATE users SET role='staff' WHERE id=?", (user_id,))
+        # Recreate the pre-upgrade schema while preserving its user and session.
+        connection.execute('DROP TABLE staff_role_events')
+        connection.execute('DROP TABLE staff_authorizations')
     database.initialize()
     database.initialize()
     assert client.get('/api/auth/me').json()['user']['role'] == 'citizen'
