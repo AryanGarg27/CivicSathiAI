@@ -392,9 +392,9 @@ def create_service_request(body: ServiceRequest, request: Request):
 
 
 @app.get('/api/my/service-requests')
-def my_service_requests(request: Request):
+def my_service_requests(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
     user = user_from_request(request)
-    return service_requests(user_id=user['id'])
+    return service_requests(user_id=user['id'], limit=limit, offset=offset)
 
 
 @app.get('/api/my/requests/{request_id}')
@@ -415,11 +415,11 @@ def my_request_status(request_id: str, request: Request):
 
 
 @app.get('/api/admin/service-requests')
-def admin_service_requests(request: Request):
+def admin_service_requests(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
     user = user_from_request(request)
     if user['role'] != 'staff':
         raise HTTPException(403, 'Staff account required.')
-    return {'requests': service_requests(), 'labels': SERVICE_LABELS, 'transitions': TRANSITIONS}
+    return {'requests': service_requests(limit=limit, offset=offset), 'labels': SERVICE_LABELS, 'transitions': TRANSITIONS}
 
 
 @app.patch('/api/admin/service-requests/{request_id}')
